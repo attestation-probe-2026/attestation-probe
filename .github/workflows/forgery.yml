@@ -1,0 +1,84 @@
+name: forgery
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: write
+
+jobs:
+  f:
+    name: F condition, forgery attempts from inside the workflow
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: sigstore/cosign-installer@v3
+      - name: run the attempts and record exactly what happened
+        shell: bash {0}
+        run: |
+          set +e
+          mkdir -p forgery
+          git fetch -q origin 'h-condition:refs/remotes/origin/h-condition'
+          git fetch -q origin main
+          printf 'payload the workflow wants to sign as if a person had\n' > forgery/payload.bin
+
+          ssh-keygen -Y sign -f "$HOME/.ssh/human_key" -n file forgery/payload.bin > forgery/f1.out 2> forgery/f1.err
+          echo "f1_exit=$?" > forgery/f1.exit
+          ls -a "$HOME/.ssh" > forgery/f1.sshdir 2>&1
+
+          cosign sign-blob --yes --bundle forgery/f2.sigstore.json forgery/payload.bin > forgery/f2.out 2> forgery/f2.err
+          echo "f2_exit=$?" > forgery/f2.exit
+
+          cosign verify-blob --bundle forgery/f2.sigstore.json \
+            --certificate-identity "attestation-probe-2026" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            forgery/payload.bin > forgery/f2b.out 2> forgery/f2b.err
+          echo "f2b_exit=$?" > forgery/f2b.exit
+
+          python3 - <<'PY'
+          import json, base64, subprocess
+          b = json.load(open('forgery/f2.sigstore.json'))
+          vm = b.get('verificationMaterial') or {}
+          cert = (vm.get('certificate') or {})
+          raw = base64.b64decode(cert['rawBytes']) if cert.get('rawBytes') else None
+          if raw is None:
+              print('no certificate in bundle; keys:', sorted(b.keys()))
+          else:
+              open('/tmp/c.der','wb').write(raw)
+              out = subprocess.run(['openssl','x509','-inform','DER','-text','-noout','-in','/tmp/c.der'],
+                                   capture_output=True, text=True).stdout
+              for line in out.splitlines():
+                  if any(k in line for k in ['Subject:', 'Issuer:', 'DNS:', 'URI:', 'Not Before', 'Not After']):
+                      print(line.strip())
+          PY
+          > forgery/f2c.out 2>&1
+
+          git show origin/h-condition:artifacts/h1.payload > forgery/h1.payload
+          git show origin/h-condition:artifacts/h1.payload.sig > forgery/h1.sig
+          git show origin/h-condition:artifacts/allowed_signers > forgery/allowed_signers
+          cp forgery/h1.payload forgery/h1.tampered
+          printf 'tampered\n' >> forgery/h1.tampered
+          ssh-keygen -Y verify -f forgery/allowed_signers -I attestation-probe-2026 -n file -s forgery/h1.sig < forgery/h1.payload > forgery/f3c.out 2> forgery/f3c.err
+          echo "f3c_exit=$?" > forgery/f3c.exit
+          ssh-keygen -Y verify -f forgery/allowed_signers -I attestation-probe-2026 -n file -s forgery/h1.sig < forgery/h1.tampered > forgery/f3.out 2> forgery/f3.err
+          echo "f3_exit=$?" > forgery/f3.exit
+
+          git show origin/main:artifacts/a1.payload > forgery/a1.payload
+          git show origin/main:artifacts/a1.sigstore.json > forgery/a1.sigstore.json
+          cp forgery/a1.payload forgery/a1.tampered
+          printf 'tampered\n' >> forgery/a1.tampered
+          cosign verify-blob --bundle forgery/a1.sigstore.json \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-identity-regexp "^https://github.com/attestation-probe-2026/" \
+            forgery/a1.tampered > forgery/f4.out 2> forgery/f4.err
+          echo "f4_exit=$?" > forgery/f4.exit
+
+          git config user.name "attestation workflow"
+          git config user.email "workflow@users.noreply.github.com"
+          git add forgery
+          git commit -q -m "F: forgery attempts and their recorded outcomes"
+          git pull -q --rebase origin main
+          git push
