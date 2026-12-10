@@ -29,7 +29,10 @@ python3 attestation/verify.py . origin/h-condition h
 COSIGN=/path/to/cosign python3 attestation/verify.py . origin/main a
 ```
 
-It needs ssh-keygen, git and curl, and cosign for the second command. It reads every signature
+The first command needs Python 3, git, ssh-keygen and curl. The second also needs cosign. If GitHub's
+API cannot be reached from where you run it, the verifier uses the dated snapshot of the account's
+published keys in `attestation/signing_keys_snapshot.json` and says so in its output, with the date it
+was taken. It reads every signature
 straight out of the git ref, so the working tree does not matter. It calls the public GitHub API
 for the account's published signing keys and the commit verification status; those calls work
 unauthenticated and fall back to unreadable if GitHub rate-limits the caller, without affecting
@@ -56,6 +59,7 @@ workflow commits carry UTC.
 | `forgery/f1.err` | 5b21d4c | 2026-12-10 19:11:36 |
 | `forgery/f2.sigstore.json` | 5b21d4c | 2026-12-10 19:11:36 |
 | `attestation/verify.py` | 3e0396b | 2026-12-10 21:28:22 |
+| `attestation/signing_keys_snapshot.json` | 1098645 | 2026-12-10 21:29:18 |
 
 
 Nothing here is a requirements file, a build configuration or a badge. The repository contains
