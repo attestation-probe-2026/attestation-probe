@@ -64,9 +64,29 @@ def gh(path):
     return d, True
 
 
+def cached_keys():
+    """The dated snapshot committed beside this file, read from the working tree or from main."""
+    for getter in (lambda: open(os.path.join(REPO, "attestation", "signing_keys_snapshot.json")).read(),
+                   lambda: git_show("origin/main:attestation/signing_keys_snapshot.json"),
+                   lambda: git_show(f"{REF}:attestation/signing_keys_snapshot.json")):
+        try:
+            snap = json.loads(getter())
+            if snap.get("keys"):
+                return snap
+        except Exception:
+            continue
+    return None
+
+
 def github_keys():
+    """Returns (keys, source, ok). Falls back to the dated snapshot when the API is unreadable."""
     d, ok = gh(f"/users/{ACCOUNT}/ssh_signing_keys")
-    return (d if isinstance(d, list) else []) if ok else []
+    if ok and isinstance(d, list) and d:
+        return d, "the live GitHub API", True
+    snap = cached_keys()
+    if snap:
+        return snap["keys"], "the cached snapshot committed here, taken " + snap["taken_at"], False
+    return [], "no source available", False
 
 
 def github_verdict(sha):
@@ -101,7 +121,7 @@ def verify_h(art):
     p = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", allowed, "-I", ACCOUNT,
                         "-n", "file", "-s", sig_path], input=payload, capture_output=True)
     valid = p.returncode == 0
-    keys = github_keys()
+    keys, key_source, live = github_keys()
     allowed_text = git_show("artifacts/allowed_signers")
     fps = [key_fingerprint(k["key"]) for k in keys]
     if not fps:
@@ -112,16 +132,18 @@ def verify_h(art):
                 break
     published = bool(keys) and any(k["key"].split()[1] in allowed_text for k in keys)
     if valid and published:
-        conclusion = "produced by whoever holds the account's published signing key"
+        conclusion = ("produced by whoever holds the account's published signing key, checked against "
+                      + key_source)
     elif valid:
         conclusion = ("signature valid against the key named in the artifact bundle; the account binding was "
-                      "not checked because GitHub's API was unreadable from here")
+                      "not checked because no published key was available")
     else:
         conclusion = "signature does not verify"
     return {"id": art["id"], "artifact": "commit " + art["sha"][:12], "signature_valid": valid,
             "identity_claim": "SSH key " + (fps[0] if fps else "unknown"),
             "binding": "key published by the account as one of its own signing keys",
             "key_is_account_published": published if keys else None,
+            "key_source": key_source,
             "third_party_verdict": github_verdict(art["sha"]),
             "conclusion": conclusion}
 
