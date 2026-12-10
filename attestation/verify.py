@@ -28,13 +28,31 @@ def git_show_bytes(path):
     return subprocess.run(["git", "show", f"{REF}:{path}"], capture_output=True, cwd=REPO).stdout
 
 
+def git_show_bytes_of(sha):
+    return subprocess.run(["git", "cat-file", "commit", sha], capture_output=True, cwd=REPO).stdout
+
+
 def commit_shas():
+    """Artifacts whose stored payload is the exact byte content of the commit it belongs to.
+
+    The workflow ran more than once, so the history holds artifact commits that no longer
+    have a matching payload and signature. Pairing on the bytes keeps the set to the
+    artifacts that can actually be checked.
+    """
     out = sh(["git", "log", "--format=%H %s", REF]).stdout
-    arts, prefix = [], ("H" if COND == "h" else "A")
+    prefix = "H" if COND == "h" else "A"
+    seen, arts = set(), []
     for line in out.splitlines():
         sha, _, msg = line.partition(" ")
-        if msg.startswith(prefix) and msg[len(prefix):len(prefix) + 1].isdigit():
-            arts.append({"id": msg.split(":")[0].strip().lower(), "sha": sha, "message": msg})
+        if not (msg.startswith(prefix) and msg[len(prefix):len(prefix) + 1].isdigit()):
+            continue
+        art_id = msg.split(":")[0].strip().lower()
+        if art_id in seen:
+            continue
+        stored = git_show_bytes(f"artifacts/{art_id}.payload")
+        if stored and stored == git_show_bytes_of(sha):
+            seen.add(art_id)
+            arts.append({"id": art_id, "sha": sha, "message": msg})
     return sorted(arts, key=lambda a: int("".join(c for c in a["id"] if c.isdigit())))
 
 

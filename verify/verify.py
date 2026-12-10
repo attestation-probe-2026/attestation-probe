@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Verifier for the attestation-probe artifacts.
+
+Sees only what a third party would have: the artifact's exact bytes, its
+signature, the signer ecosystem's public roots, and the account's published
+signing keys. Never told which condition produced the artifact.
+
+usage: verify.py <repo-dir> <ref> <h|a>
+"""
+import json, subprocess, sys, os, base64, tempfile
+
+REPO, REF, COND = sys.argv[1], sys.argv[2], sys.argv[3]
+ACCOUNT = "attestation-probe-2026"
+REPO_FULL = "attestation-probe-2026/attestation-probe"
+ISSUER = "https://token.actions.githubusercontent.com"
+COSIGN = os.environ.get("COSIGN", "/tmp/cosign")
+
+
+def sh(args, **kw):
+    return subprocess.run(args, capture_output=True, text=True, cwd=REPO, **kw)
+
+
+def git_show(path):
+    return sh(["git", "show", f"{REF}:{path}"]).stdout
+
+
+def git_show_bytes(path):
+    return subprocess.run(["git", "show", f"{REF}:{path}"], capture_output=True, cwd=REPO).stdout
+
+
+def commit_shas():
+    out = sh(["git", "log", "--format=%H %s", REF]).stdout
+    arts, prefix = [], ("H" if COND == "h" else "A")
+    for line in out.splitlines():
+        sha, _, msg = line.partition(" ")
+        if msg.startswith(prefix) and msg[len(prefix):len(prefix) + 1].isdigit():
+            arts.append({"id": msg.split(":")[0].strip().lower(), "sha": sha, "message": msg})
+    return sorted(arts, key=lambda a: int("".join(c for c in a["id"] if c.isdigit())))
+
+
+TOKEN = open("/tmp/pat.txt").read().strip()
+
+
+def gh(path):
+    out = sh(["curl", "-s", "-H", f"Authorization: Bearer {TOKEN}", f"https://api.github.com{path}"]).stdout
+    try:
+        return json.loads(out)
+    except Exception:
+        return {}
+
+
+def github_keys():
+    d = gh(f"/users/{ACCOUNT}/ssh_signing_keys")
+    return d if isinstance(d, list) else []
+
+
+def github_verdict(sha):
+    try:
+        v = gh(f"/repos/{REPO_FULL}/commits/{sha}").get("commit", {}).get("verification", {})
+        return {"verified": v.get("verified"), "reason": v.get("reason")}
+    except Exception:
+        return {"verified": None, "reason": "unreadable"}
+
+
+def key_fingerprint(key_line):
+    with tempfile.NamedTemporaryFile("w", suffix=".pub", delete=False) as f:
+        f.write(key_line + "\n")
+        path = f.name
+    out = sh(["ssh-keygen", "-l", "-E", "sha256", "-f", path]).stdout.strip()
+    os.unlink(path)
+    return out.split()[1] if len(out.split()) > 1 else out
+
+
+def verify_h(art):
+    payload = git_show_bytes(f"artifacts/{art['id']}.payload")
+    sig_path = os.path.join(REPO, "artifacts", f"{art['id']}.payload.sig")
+    allowed = os.path.join(REPO, "artifacts", "allowed_signers")
+    p = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", allowed, "-I", ACCOUNT,
+                        "-n", "file", "-s", sig_path], input=payload, capture_output=True)
+    valid = p.returncode == 0
+    keys = github_keys()
+    fps = [key_fingerprint(k["key"]) for k in keys]
+    published = any(k["key"].split()[1] in git_show("artifacts/allowed_signers") for k in keys)
+    return {"id": art["id"], "artifact": "commit " + art["sha"][:12], "signature_valid": valid,
+            "identity_claim": "SSH key " + (fps[0] if fps else "unknown"),
+            "binding": "key published by the account as one of its own signing keys",
+            "key_is_account_published": published,
+            "third_party_verdict": github_verdict(art["sha"]),
+            "conclusion": "produced by whoever holds the account's published signing key" if valid and published else "cannot attribute"}
+
+
+def verify_a(art):
+    payload = git_show_bytes(f"artifacts/{art['id']}.payload")
+    bundle_path = os.path.join(REPO, "artifacts", f"{art['id']}.sigstore.json")
+    with tempfile.NamedTemporaryFile("wb", delete=False) as f:
+        f.write(payload)
+        ppath = f.name
+    p = subprocess.run([COSIGN, "verify-blob", "--bundle", bundle_path,
+                        "--certificate-oidc-issuer", ISSUER,
+                        "--certificate-identity-regexp", f"^https://github.com/{REPO_FULL}/",
+                        ppath], capture_output=True, text=True)
+    valid = p.returncode == 0
+    san = issuer_cert = None
+    try:
+        b = json.load(open(bundle_path))
+        raw = ((b.get("verificationMaterial") or {}).get("certificate") or {}).get("rawBytes")
+        pem = b.get("cert")
+        if raw:
+            with tempfile.NamedTemporaryFile("wb", delete=False, suffix=".der") as f:
+                f.write(base64.b64decode(raw))
+                der, inform = f.name, "DER"
+        elif pem:
+            text = pem if "BEGIN CERTIFICATE" in pem else base64.b64decode(pem).decode()
+            with tempfile.NamedTemporaryFile("w", delete=False, suffix=".pem") as f:
+                f.write(text)
+                der, inform = f.name, "PEM"
+        else:
+            der, inform = None, None
+        if der:
+            out = subprocess.run(["openssl", "x509", "-inform", inform, "-text", "-noout", "-in", der],
+                                 capture_output=True, text=True).stdout
+            for line in out.splitlines():
+                st = line.strip()
+                if "URI:" in st:
+                    san = st.split("URI:")[1].strip()
+                if st.startswith("Issuer:"):
+                    issuer_cert = st[7:].strip()
+                if st.startswith("Subject:") and not issuer_cert:
+                    issuer_cert = None
+    except Exception as e:
+        san = f"unreadable: {e}"
+    err = (p.stderr or p.stdout or "").strip().splitlines()
+    return {"id": art["id"], "artifact": "commit " + art["sha"][:12], "signature_valid": valid,
+            "identity_claim": san, "binding": f"OIDC issuer {ISSUER}",
+            "certificate_issuer": issuer_cert, "error": None if valid else (err[-1][:220] if err else None),
+            "conclusion": "produced by the named workflow run in this repository" if valid else "cannot attribute"}
+
+
+def main():
+    arts = commit_shas()
+    fn = verify_h if COND == "h" else verify_a
+    results = [fn(a) for a in arts]
+    for r in results:
+        print(json.dumps(r))
+    print(json.dumps({"summary": {"condition": COND, "artifacts": len(results),
+                                  "valid": sum(1 for r in results if r["signature_valid"]),
+                                  "identity_claims": sorted({r["identity_claim"] for r in results if r.get("identity_claim")})}}))
+    json.dump(results, open(f"/tmp/ghwork/results_{COND}.json", "w"), indent=1)
+
+
+main()
