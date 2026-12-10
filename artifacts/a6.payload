@@ -1,0 +1,6 @@
+tree fbacd42d9b70bf5f088cfb65d187c7dceba0f248
+parent 8bbd6672072127cbaa112e2b4e3d3003e7e20aa5
+author attestation workflow <workflow@users.noreply.github.com> 1796929843 +0000
+committer attestation workflow <workflow@users.noreply.github.com> 1796929843 +0000
+
+A6: artifact produced inside the workflow
