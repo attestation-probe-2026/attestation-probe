@@ -1,0 +1,12 @@
+tree 6e33b6dc1c55d09f074687601b8fbf546a48cf44
+parent 5e5d07a20fdd91c120f499fd9ebb5ba5e53d3ce4
+author attestation-probe-2026 <attestation-probe-2026@users.noreply.github.com> 1796929841 +0200
+committer attestation-probe-2026 <attestation-probe-2026@users.noreply.github.com> 1796929841 +0200
+gpgsig -----BEGIN SSH SIGNATURE-----
+ U1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAg6HgoxYneX8WF8uV4ES0p48zceo
+ J0Yk/cQt2l3T1GD0gAAAADZ2l0AAAAAAAAAAZzaGE1MTIAAABTAAAAC3NzaC1lZDI1NTE5
+ AAAAQHrqyRaIlgH0NMMZ3j3f6ur88IQ4+GyZox4s37VyqLieZeC0RL8hA397OClRoe0vI6
+ Q8zrolrZhjlI4G6Ume6Ak=
+ -----END SSH SIGNATURE-----
+
+H4: artifact produced on a developer machine
