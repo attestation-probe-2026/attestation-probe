@@ -50,7 +50,7 @@ TOKEN = _token()
 
 def gh(path):
     """Returns (payload, reachable). Unauthenticated callers can be rate limited."""
-    args = ["curl", "-s"]
+    args = ["curl", "-s", "--max-time", "15"]
     if TOKEN:
         args += ["-H", f"Authorization: Bearer {TOKEN}"]
     args.append(f"https://api.github.com{path}")
