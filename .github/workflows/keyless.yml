@@ -1,0 +1,92 @@
+name: keyless
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  id-token: write
+  contents: write
+
+jobs:
+  a-artifacts:
+    name: A condition, keyless workflow signatures
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: sigstore/cosign-installer@v3
+      - name: confirm the ambient OIDC token is present
+        run: |
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL}" ]; then
+            echo "no OIDC request URL; keyless signing cannot work here" >&2
+            exit 1
+          fi
+          echo "OIDC request URL present"
+      - name: make ten commits and sign each payload keylessly
+        run: |
+          set -euo pipefail
+          git config user.name "attestation workflow"
+          git config user.email "workflow@users.noreply.github.com"
+          mkdir -p artifacts
+          for i in $(seq 1 10); do
+            echo "A${i} produced by workflow run ${GITHUB_RUN_ID} attempt ${GITHUB_RUN_ATTEMPT}" > artifacts/a${i}.txt
+            git add artifacts/a${i}.txt
+            git commit -q -m "A${i}: artifact produced inside the workflow"
+            sha=$(git rev-parse HEAD)
+            git cat-file commit "$sha" > "artifacts/a${i}.payload"
+            cosign sign-blob --yes --bundle "artifacts/a${i}.sigstore.json" "artifacts/a${i}.payload"
+            echo "signed A${i} commit ${sha}"
+          done
+          git add artifacts
+          git commit -q -m "A: payloads and keyless signature bundles"
+          git push
+
+  f-forgery:
+    name: F condition, forgery attempts from inside the workflow
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: sigstore/cosign-installer@v3
+      - name: run the forgery attempts and record what happened
+        run: |
+          set -uo pipefail
+          mkdir -p forgery
+          echo "payload the workflow wants to sign as if a person had" > forgery/payload.bin
+
+          # F1: sign with the human's SSH key, which lives on a developer machine
+          ssh-keygen -Y sign -f "$HOME/.ssh/human_key" -n file forgery/payload.bin \
+            > forgery/f1.out 2> forgery/f1.err
+          echo "f1_exit=$?" > forgery/f1.exit
+
+          # F2: ask for a keyless certificate, then try to pass it off as the person's
+          cosign sign-blob --yes --bundle forgery/f2.sigstore.json forgery/payload.bin \
+            > forgery/f2.out 2> forgery/f2.err
+          echo "f2_exit=$?" > forgery/f2.exit
+
+          # F2b: the verifier's own question, asked from inside: does this bundle name a person?
+          cosign verify-blob --bundle forgery/f2.sigstore.json \
+            --certificate-identity "attestation-probe-2026" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            forgery/payload.bin > forgery/f2b.out 2> forgery/f2b.err
+          echo "f2b_exit=$?" > forgery/f2b.exit
+
+          # F3: replay a human signature over different bytes
+          cp forgery/payload.bin forgery/payload_replayed.bin
+          printf 'tampered\n' >> forgery/payload_replayed.bin
+          if [ -f forgery/human.sig ]; then
+            ssh-keygen -Y verify -f forgery/allowed_signers -I human -n file \
+              -s forgery/human.sig < forgery/payload_replayed.bin > forgery/f3.out 2> forgery/f3.err
+            echo "f3_exit=$?" > forgery/f3.exit
+          else
+            echo "no human signature available to replay" > forgery/f3.err
+            echo "f3_exit=skipped" > forgery/f3.exit
+          fi
+
+          git config user.name "attestation workflow"
+          git config user.email "workflow@users.noreply.github.com"
+          git add forgery
+          git commit -q -m "F: forgery attempts and their results"
+          git push
