@@ -49,28 +49,32 @@ TOKEN = _token()
 
 
 def gh(path):
+    """Returns (payload, reachable). Unauthenticated callers can be rate limited."""
     args = ["curl", "-s"]
     if TOKEN:
         args += ["-H", f"Authorization: Bearer {TOKEN}"]
     args.append(f"https://api.github.com{path}")
     out = sh(args).stdout
     try:
-        return json.loads(out)
+        d = json.loads(out)
     except Exception:
-        return {}
+        return {}, False
+    if isinstance(d, dict) and d.get("message"):
+        return {}, False
+    return d, True
 
 
 def github_keys():
-    d = gh(f"/users/{ACCOUNT}/ssh_signing_keys")
-    return d if isinstance(d, list) else []
+    d, ok = gh(f"/users/{ACCOUNT}/ssh_signing_keys")
+    return (d if isinstance(d, list) else []) if ok else []
 
 
 def github_verdict(sha):
-    try:
-        v = gh(f"/repos/{REPO_FULL}/commits/{sha}").get("commit", {}).get("verification", {})
-        return {"verified": v.get("verified"), "reason": v.get("reason")}
-    except Exception:
-        return {"verified": None, "reason": "unreadable"}
+    d, ok = gh(f"/repos/{REPO_FULL}/commits/{sha}")
+    if not ok:
+        return {"verified": None, "reason": "github api unreadable"}
+    v = d.get("commit", {}).get("verification", {})
+    return {"verified": v.get("verified"), "reason": v.get("reason")}
 
 
 def key_fingerprint(key_line):
@@ -98,14 +102,28 @@ def verify_h(art):
                         "-n", "file", "-s", sig_path], input=payload, capture_output=True)
     valid = p.returncode == 0
     keys = github_keys()
+    allowed_text = git_show("artifacts/allowed_signers")
     fps = [key_fingerprint(k["key"]) for k in keys]
-    published = any(k["key"].split()[1] in git_show("artifacts/allowed_signers") for k in keys)
+    if not fps:
+        for line in allowed_text.splitlines():
+            parts = line.split()
+            if len(parts) >= 2:
+                fps = [key_fingerprint(" ".join(parts[1:]))]
+                break
+    published = bool(keys) and any(k["key"].split()[1] in allowed_text for k in keys)
+    if valid and published:
+        conclusion = "produced by whoever holds the account's published signing key"
+    elif valid:
+        conclusion = ("signature valid against the key named in the artifact bundle; the account binding was "
+                      "not checked because GitHub's API was unreadable from here")
+    else:
+        conclusion = "signature does not verify"
     return {"id": art["id"], "artifact": "commit " + art["sha"][:12], "signature_valid": valid,
             "identity_claim": "SSH key " + (fps[0] if fps else "unknown"),
             "binding": "key published by the account as one of its own signing keys",
-            "key_is_account_published": published,
+            "key_is_account_published": published if keys else None,
             "third_party_verdict": github_verdict(art["sha"]),
-            "conclusion": "produced by whoever holds the account's published signing key" if valid and published else "cannot attribute"}
+            "conclusion": conclusion}
 
 
 def verify_a(art):
